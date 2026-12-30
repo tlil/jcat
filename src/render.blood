@@ -1,0 +1,122 @@
+namespace jcat
+
+// In addition to JSON escapes, protect HTML delimiters and JS line separators.
+priv fn write_string(mut out: std.bytes.Bytes, text: str) {
+    out.push_byte('"')
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let separator = c == 0xe2 && i + 2 < text.len() && text.byte(i + 1) == 0x80 &&
+            (text.byte(i + 2) == 0xa8 || text.byte(i + 2) == 0xa9)
+        if !separator && c >= 32 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+            i = i + 1
+            continue
+        }
+        out.push_str_range(text, start, i - start)
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            8 => out.push_str("\\b"),
+            12 => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            0xe2 => {
+                out.push_str(if text.byte(i + 2) == 0xa8 { "\\u2028" } else { "\\u2029" })
+                i = i + 2
+            },
+            _ => {
+                out.push_str("\\u")
+                out.push_hex(c.to_u64(), 4, .Lower)
+            },
+        }
+        i = i + 1
+        start = i
+    }
+    out.push_str_range(text, start, i - start)
+    out.push_byte('"')
+}
+
+priv fn write_number(mut out: std.bytes.Bytes, n: f64) {
+    let s = ""
+    std.text.push_f64_shortest_compact(mut s, n)
+    let e = s.find("e") ?? s.len()
+    if e == s.len() {
+        out.push_str(s)
+        return
+    }
+    // Use plain decimal for [1e-6, 1e21), even where Blood prefers an exponent.
+    let exponent = std.num.parse_i64(s[e + 1..s.len()]) ?? 0
+    if exponent < -6 {
+        out.push_str(s)
+    } else if exponent >= 21 {
+        out.push_str(s[0..e])
+        out.push_str("e+")
+        out.push_i64(exponent)
+    } else {
+        if n < 0.0 { out.push_byte('-') }
+        if exponent < 0 {
+            out.push_str("0.")
+            for _ in 1..(-exponent).to_u64() { out.push_byte('0') }
+        }
+        let start = out.len()
+        for i in 0..e {
+            let c = s.byte(i)
+            if std.text.is_ascii_digit(c) { out.push_byte(c) }
+        }
+        if exponent >= 0 { out.resize(start + exponent.to_u64() + 1, '0') }
+    }
+}
+
+priv fn newline(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    let end = out.len() + depth * 2
+    out.resize(end, ' ')
+}
+
+priv fn render(mut nodes: Vec<Container>) -> std.bytes.Bytes fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let current: u64 = 0
+    let depth: u64 = 0
+    loop {
+        let close = nodes[current].close
+        let i = nodes[current].next
+        let count = nodes[current].entries.len()
+        if i == count {
+            if current == 0 { break }
+            depth = depth - 1
+            if count > 0 { newline(mut out, depth) }
+            out.push_byte(close)
+            current = nodes[current].parent
+            continue
+        }
+        let last = i
+        if close == '}' {
+            while last + 1 < count && nodes[current].entries[last + 1].key == nodes[current].entries[i].key {
+                last = last + 1
+            }
+        }
+        nodes[current].next = last + 1
+        if i > 0 { out.push_byte(',') }
+        if current != 0 { newline(mut out, depth) }
+        if close == '}' {
+            write_string(mut out, nodes[current].entries[last].key)
+            out.push_str(": ")
+        }
+        match nodes[current].entries[last].value {
+            .Literal(word) => out.push_str(word),
+            .Text(text) => write_string(mut out, text),
+            .Number(n) => {
+                if !n.is_finite() { fail std.Malformed { at: out.len() } }
+                write_number(mut out, n)
+            },
+            .Nested(child) => {
+                current = child
+                depth = depth + 1
+                out.push_byte(if nodes[child].close == '}' { '{' } else { '[' })
+            },
+        }
+    }
+    out
+}

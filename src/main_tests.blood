@@ -1,0 +1,131 @@
+namespace jcat
+
+test "first filename wins over stdin and later arguments" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("input.json5", "{name: 'file'}")?
+        std.sys.Env.TestControl.push_arg("input.json5")
+        std.sys.Env.TestControl.push_arg("missing")
+        std.sys.Stdio.Capture.feed_text("{name: 'stdin'}")
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"name\": \"file\"\n}\n"
+        assert std.sys.Stdio.CaptureControl.stdin_left() > 0
+    }
+}
+
+test "no arguments reads stdin" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("{name: 'stdin'}")
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"name\": \"stdin\"\n}\n"
+    }
+}
+
+test "file errors only go to stderr" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("missing.json5")
+        assert run() == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("missing.json5")
+    }
+}
+
+test "invalid input preserves bytes and adds a final newline" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let input: Vec<u8> = ['{', 255, 0, '\n']
+        std.sys.Stdio.CaptureControl.feed(input)
+        assert run() == 0
+        let expected: Vec<u8> = ['{', 255, 0, '\n', '\n']
+        assert std.bytes.eq(std.sys.Stdio.CaptureControl.stdout_bytes(), expected)
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+priv fn formatted(input: str) -> str fails { std.Malformed } {
+    let output = format_json5(input)?
+    std.bytes.Bytes.into_str(move output)?
+}
+
+test "comments, single quotes, trailing commas and sorted nested keys" {
+    let input = r#"{
+  // line comment
+  name: 'jcat',
+  values: [1, 2, 3,],
+  nested: {
+    ok: true,
+  },
+}"#
+    assert formatted(input)? == r#"{
+  "name": "jcat",
+  "nested": {
+    "ok": true
+  },
+  "values": [
+    1,
+    2,
+    3
+  ]
+}"#
+}
+
+test "block comments leave comment markers in strings alone" {
+    let input = r#"[
+  /* keep strings intact: "// not a comment" */
+  "http://example.com",
+]"#
+    assert formatted(input)? == "[\n  \"http://example.com\"\n]"
+}
+
+test "duplicate decoded keys keep the last value" {
+    assert formatted(r#"{z: 1, a: {old: 2}, '\u0061': [], $b: {}, _1: null}"#)? == r#"{
+  "$b": {},
+  "_1": null,
+  "a": [],
+  "z": 1
+}"#
+}
+
+test "escapes, unicode, HTML delimiters and line continuations" {
+    assert formatted(r#"'don\'t "\uD801\uDC00"\n<&>\u2028\u2029'"#)? == r#""don't \"𐐀\"\n\u003c\u0026\u003e\u2028\u2029""#
+    assert formatted("'one\\\r\ntwo\\\nthree'")? == "\"onetwothree\""
+}
+
+test "numbers are normalized as binary64" {
+    assert formatted("[+0x10,-0Xf,-0,.5,2.,1e-5,-1.2e-6,1e-7,1e16,1.23e20,1e21,9007199254740993]")? == r#"[
+  16,
+  -15,
+  -0,
+  0.5,
+  2,
+  0.00001,
+  -0.0000012,
+  1e-7,
+  10000000000000000,
+  123000000000000000000,
+  1e+21,
+  9007199254740992
+]"#
+}
+
+test "only surviving non-finite values prevent JSON output" {
+    assert formatted("{x:NaN, y:[+Infinity], x:1, y:2}")? == "{\n  \"x\": 1,\n  \"y\": 2\n}"
+    assert (try format_json5("{x:0, x:-Infinity}")).is_err()
+}
+
+test "incomplete UTF-8 inside a string replaces each bad byte" {
+    let input: Vec<u8> = ['\'', 0xe2, 0x82, '\'']
+    assert format_json5(input)?.to_str()? == r#""��""#
+}
+
+test "legacy comment and decimal boundaries" {
+    assert formatted("{a /* key */: .01} /* trailing")? == "{\n  \"a\": 0.01\n}"
+    assert (try format_json5("{a/* key */: 1}")).is_err()
+    assert (try format_json5("[1 /* unfinished")).is_err()
+    assert (try format_json5("[-.02]")).is_err()
+}
+
+test "invalid syntax and non-JSON numbers cannot be formatted" {
+    let invalid: Vec<str> = ["{", "", "1 2", "[1,,]", "[1 2]", "[01]", "{a:}", "{1: 2}", "[NaN]", "-Infinity", "1e500", "0x", "1e+", "/*", "'bad\\q'", "{a:'x}"]
+    for input in invalid {
+        assert (try format_json5(input)).is_err()
+    }
+}

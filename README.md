@@ -1,6 +1,6 @@
 # jcat
 
-A tiny, cross-platform Go utility that reads JSON5-compatible input and emits
+A tiny, cross-platform Blood utility that reads JSON5-compatible input and emits
 formatted JSON.
 
 It follows the UNIX philosophy: it does one thing, composes with pipes and file
@@ -9,13 +9,10 @@ formatting workflows.
 
 ## Install
 
-```sh
-go install github.com/tlil/jcat@latest
-# or, from a clone:
-go build -o jcat .
-```
-
-No runtime dependencies. Works on macOS, Linux, and Windows.
+Download the binary for your OS and architecture from the
+[latest release](https://github.com/tlil/jcat/releases/latest). Rename it
+`jcat` (`jcat.exe` on Windows) and put it on your `PATH`. On macOS and Linux,
+run `chmod +x jcat` after downloading. No Blood installation is needed to run it.
 
 ## Quick Start
 
@@ -32,18 +29,29 @@ jcat config.json5 | jq -c .
 
 ## Behavior
 
-- With a filename argument, `jcat` reads that file.
-- With no filename argument, `jcat` reads stdin.
-- Valid JSON5 is printed as indented JSON.
-- Invalid JSON5 is printed back unchanged after the input is read successfully.
+- `jcat` reads the first filename argument, or stdin if there are no arguments.
+- Comments, single quotes, unquoted ASCII identifiers, trailing commas,
+  hexadecimal integers and signed decimals are supported.
+- Output uses two spaces per level and sorted object keys. The last value
+  wins for repeated keys.
+- If the input cannot be formatted as JSON (including `NaN` and `Infinity`),
+  `jcat` prints the original bytes and exits successfully.
+- Both formatted and unformatted output get a final newline.
 - If reading input fails, the error is printed to stderr and the command exits non-zero.
 
 ## Development
 
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+and Clang 16 or newer. On Linux or Apple silicon macOS, `.agents/setup`
+installs the pinned compiler if needed; add `$HOME/.blood/bin` to `PATH`.
+For Windows, see [Blood's Windows prerequisites](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md).
+
 ```sh
-gofmt -w main.go main_test.go
-go test ./...
-go build -o jcat .
+blood check
+blood lint
+blood test
+blood build --release -o jcat
+printf '{name: "jcat", values: [1, 2,],}\n' | ./jcat | jq -c .
 ```
 
 ## Releases

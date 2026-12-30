@@ -1,0 +1,146 @@
+namespace jcat
+
+priv fn skip_space(src: [u8], mut at: u64, trailing: bool) {
+    while at < src.len() {
+        let c = src[at]
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' || (c == 12 && !trailing) {
+            at = at + 1
+        } else if c == '/' {
+            // EOF in a comment is accepted only after the complete top-level value.
+            if at + 1 == src.len() { at = src.len(); break }
+            match src[at + 1] {
+                '/' => at = std.bytes.find_byte2(src, at + 2, src.len(), '\r', '\n'),
+                '*' => {
+                    let end = std.bytes.find(src, at + 2, src.len(), "*/")
+                    at = if end == src.len() { end } else { end + 2 }
+                },
+                _ => break,
+            }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn quoted(src: [u8], mut at: u64) -> str fails { std.Malformed } {
+    let quote = src[at]
+    at = at + 1
+    let text = std.bytes.Bytes.new()
+    let start = at
+    while at < src.len() {
+        let c = src[at]
+        if c < 32 { fail std.Malformed { at } }
+        if c == quote {
+            text.push_bytes(src[start..at])
+            at = at + 1
+            return std.bytes.Bytes.into_str(move text)?
+        }
+        if c >= 128 {
+            // Replace each malformed byte, not the entire incomplete UTF-8 sequence.
+            let width = std.bytes.utf8_step(src, at) ?? 0
+            if width == 0 {
+                text.push_bytes(src[start..at])
+                let _ = text.push_scalar(0xfffd)
+                at = at + 1
+                start = at
+            } else {
+                at = at + width
+            }
+            continue
+        }
+        if c != '\\' {
+            at = at + 1
+            continue
+        }
+        text.push_bytes(src[start..at])
+        if at + 1 == src.len() { fail std.Malformed { at } }
+        match src[at + 1] {
+            '\'' => {
+                text.push_byte('\'')
+                at = at + 2
+            },
+            '\n' => at = at + 2,
+            '\r' => {
+                at = at + 2
+                if at < src.len() && src[at] == '\n' { at = at + 1 }
+            },
+            _ => {
+                let .Some(esc) = std.json.decode_escape_at(src, at, .Replace) else { fail std.Malformed { at } }
+                let _ = text.push_scalar(esc.cp)
+                at = esc.next
+            },
+        }
+        start = at
+    }
+    fail std.Malformed { at }
+}
+
+priv fn identifier_start(c: u8) -> bool {
+    std.text.is_ascii_alpha(c) || c == '_' || c == '$'
+}
+
+priv fn object_key(src: [u8], mut at: u64) -> str fails { std.Malformed } {
+    let start = at
+    let key = if src[at] == '"' || src[at] == '\'' {
+        quoted(src, mut at)?
+    } else {
+        if !identifier_start(src[at]) { fail std.Malformed { at } }
+        at = at + 1
+        while at < src.len() && (identifier_start(src[at]) || std.text.is_ascii_digit(src[at])) {
+            at = at + 1
+        }
+        // A bare key must end at whitespace or the colon, not inside a comment.
+        if at < src.len() && src[at] == '/' { fail std.Malformed { at } }
+        std.bytes.to_str_ascii(src[start..at])?
+    }
+    skip_space(src, mut at, false)
+    if at == src.len() || src[at] != ':' { fail std.Malformed { at } }
+    at = at + 1
+    skip_space(src, mut at, false)
+    key
+}
+
+priv fn number(src: [u8], mut at: u64) -> f64 fails { std.Malformed } {
+    let start = at
+    let negative = src[at] == '-'
+    if negative || src[at] == '+' { at = at + 1 }
+    if at == src.len() { fail std.Malformed { at } }
+
+    // Non-finite values only prevent encoding if they survive duplicate-key resolution.
+    if src[at] == 'I' && std.bytes.starts_with(src[at..src.len()], "Infinity") {
+        at = at + 8
+        return if negative { -std.f64.INFINITY } else { std.f64.INFINITY }
+    }
+    if src[at] == 'N' && at == start && std.bytes.starts_with(src[at..src.len()], "NaN") {
+        at = at + 3
+        return std.f64.NAN
+    }
+    if src[at] == '0' && at + 1 < src.len() && (src[at + 1] == 'x' || src[at + 1] == 'X') {
+        at = at + 2
+        let digits = at
+        let limit: u64 = if negative { 0x8000000000000000 } else { 0x7fffffffffffffff }
+        let n: u64 = 0
+        while at < src.len() {
+            let .Some(d) = std.enc.hex_nibble(src[at]) else { break }
+            if n > (limit - d.to_u64()) / 16 { fail std.Malformed { at } }
+            n = n * 16 + d.to_u64()
+            at = at + 1
+        }
+        if digits == at { fail std.Malformed { at } }
+        return if negative { -n.to_f64() } else { n.to_f64() }
+    }
+
+    // A signed leading dot still leaves the first digit subject to the leading-zero rule.
+    if at != start && src[at] == '.' { at = at + 1 }
+    if at + 1 < src.len() && src[at] == '0' && std.text.is_ascii_digit(src[at + 1]) {
+        fail std.Malformed { at }
+    }
+    while at < src.len() {
+        let c = src[at]
+        if !std.text.is_ascii_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-' { break }
+        at = at + 1
+    }
+    let n = std.num.parse_f64_bytes(src[start..at])?
+    if !n.is_finite() { fail std.Malformed { at: start } }
+    n
+}

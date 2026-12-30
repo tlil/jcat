@@ -1,0 +1,32 @@
+namespace jcat
+
+priv fn read_input() -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(raw) = std.sys.Env.arg_bytes(0) else {
+        return std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    }
+    let path = std.path.OsPath.from_owned_bytes(move raw)
+    let input = std.bytes.Bytes.new()
+    std.sys.Fs.read_into_os(path, mut input)?
+    input
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let input = read_input()?
+        match try format_json5(input.view_of()) {
+            .Ok(output) => std.sys.Stdio.write_out(output.view_of())?,
+            .Err(_) => std.sys.Stdio.write_out(input.view_of())?,
+        }
+        std.sys.Stdio.write_out("\n")?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("$path: ${kind.message()}")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}

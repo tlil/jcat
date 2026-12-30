@@ -1,20 +1,17 @@
 # Agent Notes
 
 ## Project Shape
-- Small Go CLI module `jcat` (`go 1.22`) with all executable code in `main.go` and tests in `main_test.go`.
-- The CLI reads the first filename argument when present; otherwise it reads stdin.
-- Invalid JSON5 input is not an error path after reading succeeds: `formatJSON5` returns false and `main` prints the original input.
+- `package.blood` pins the Blood compiler and selects `jcat.main`. No package dependencies.
+- `src/main.blood` reads the first filename argument or stdin and writes one final newline. Read failures go to stderr with status 1.
+- `src/tokens.blood` and `src/json5.blood` parse JSON5-compatible bytes. `src/render.blood` writes two-space JSON with sorted object keys. Formatting failure prints the original bytes, not a diagnostic.
+- `src/main_tests.blood` exercises the formatter and CLI with Blood's environment, filesystem and stdio test layers.
 
 ## Commands
-- Format touched Go files with `gofmt -w main.go main_test.go`.
-- Run all tests with `go test ./...`.
-- Run one test with `go test -run TestFormatJSON5ReturnsFalseForInvalidInput` or another exact test name.
-- Build the local CLI with `go build -o jcat .`; this overwrites the root `jcat` binary.
+- `blood check` and `blood lint` for static checks.
+- `blood test` for all tests or `blood test -k 'invalid input'` for a subset.
+- `blood build --release -o jcat` overwrites the local CLI binary.
+- Smoke test: pipe JSON5 into `./jcat` and validate JSON with `jq -c .`.
 
 ## GitHub Workflow
-- `.github/workflows/build.yml` runs `go test ./...`, matrix-builds Linux/macOS/Windows binaries, and creates commit-based releases on pushes to `main`.
-- Release names are `<YYYY-MM>-<short-sha>` and assets are copied from uploaded build artifacts.
-
-## Verification Quirks
-- No Makefile, lint config, or formatter config is present; use direct Go toolchain commands.
-- CLI smoke test used in repo notes: pipe JSON5 into `./jcat` and validate JSON with `jq -c .`.
+- `.github/workflows/build.yml` tests and builds Linux, macOS and Windows binaries for amd64 and arm64. Pushes to `main` publish `<YYYY-MM>-<short-sha>` releases.
+- When changing the toolchain pin, update the installer checksums in `.agents/setup` and the Windows setup step.

@@ -1,0 +1,80 @@
+namespace jcat
+
+priv enum Value {
+    Literal(str),
+    Text(str),
+    Number(f64),
+    Nested(u64),
+}
+
+priv struct Entry { key: str, value: Value }
+
+// Parent indices keep both parsing and printing off the native call stack.
+// Container zero holds the single top-level value without any delimiters.
+priv struct Container {
+    parent: u64,
+    close: u8,
+    entries: Vec<Entry> = [],
+    next: u64 = 0,
+}
+
+priv fn scalar(src: [u8], mut at: u64) -> Value fails { std.Malformed } {
+    match src[at] {
+        '"' | '\'' => .Text(quoted(src, mut at)?),
+        't' | 'f' | 'n' => {
+            let word = match src[at] { 't' => "true", 'f' => "false", _ => "null" }
+            if !std.bytes.starts_with(src[at..src.len()], word) { fail std.Malformed { at } }
+            at = at + word.len()
+            .Literal(word)
+        },
+        _ => .Number(number(src, mut at)?),
+    }
+}
+
+priv fn format_json5(src: [u8]) -> std.bytes.Bytes fails { std.Malformed } {
+    let nodes: Vec<Container> = [Container { parent: 0, close: 0 }]
+    let current: u64 = 0
+    let at: u64 = 0
+    loop {
+        let has_value = !nodes[current].entries.is_empty()
+        let trailing = current == 0 && has_value
+        skip_space(src, mut at, trailing)
+        if trailing {
+            if at != src.len() { fail std.Malformed { at } }
+            break
+        }
+        let close = nodes[current].close
+        if has_value {
+            if at < src.len() && src[at] == ',' {
+                at = at + 1
+                skip_space(src, mut at, false)
+            } else if at == src.len() || src[at] != close {
+                fail std.Malformed { at }
+            }
+        }
+        if at == src.len() { fail std.Malformed { at } }
+        if current != 0 && src[at] == close {
+            if close == '}' {
+                // Stable ordering lets the printer keep the last value of a repeated key.
+                nodes[current].entries.sort_by { a, b => std.text.cmp(a.key, b.key) }
+            }
+            current = nodes[current].parent
+            at = at + 1
+            continue
+        }
+        let key = if close == '}' { object_key(src, mut at)? } else { "" }
+        if at == src.len() { fail std.Malformed { at } }
+        if src[at] == '[' || src[at] == '{' {
+            let child = nodes.len()
+            let end: u8 = if src[at] == '[' { ']' } else { '}' }
+            nodes[current].entries.push(Entry { key, value: .Nested(child) })
+            nodes.push(Container { parent: current, close: end })
+            current = child
+            at = at + 1
+        } else {
+            let value = scalar(src, mut at)?
+            nodes[current].entries.push(Entry { key, value })
+        }
+    }
+    render(mut nodes)?
+}
